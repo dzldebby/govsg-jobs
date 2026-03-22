@@ -1,0 +1,131 @@
+{
+  "name": "GovSG Jobs Data Platform — Daily Pipeline",
+  "description": "Daily end-to-end pipeline: Bronze ingestion → Silver DLT → Gold DLT → Monitoring report. Runs at 06:00 SGT (22:00 UTC) every day.",
+  "email_notifications": {
+    "on_failure": ["debby.lingzl@gmail.com"],
+    "on_start": [],
+    "on_success": [],
+    "no_alert_for_skipped_runs": true
+  },
+  "notification_settings": {
+    "no_alert_for_skipped_runs": true,
+    "no_alert_for_canceled_runs": false
+  },
+  "timeout_seconds": 7200,
+  "max_concurrent_runs": 1,
+  "schedule": {
+    "quartz_cron_expression": "0 0 22 * * ?",
+    "timezone_id": "UTC",
+    "pause_status": "UNPAUSED"
+  },
+  "tasks": [
+    {
+      "task_key": "bronze_ingestion",
+      "description": "Fetch daily snapshot from Careers@Gov GitHub and land into bronze.job_listings Delta table with DQ checks and idempotency guard.",
+      "notebook_task": {
+        "notebook_path": "/Workspace/govsg-jobs-data-platform/notebooks/01_bronze_ingestion",
+        "source": "WORKSPACE",
+        "base_parameters": {}
+      },
+      "job_cluster_key": "standard_cluster",
+      "timeout_seconds": 1800,
+      "retry_on_timeout": false,
+      "max_retries": 2,
+      "min_retry_interval_millis": 60000,
+      "email_notifications": {
+        "on_failure": ["debby.lingzl@gmail.com"]
+      }
+    },
+    {
+      "task_key": "silver_dlt_pipeline",
+      "description": "Run Silver DLT pipeline: HTML stripping, agency normalization, date parsing, SCD Type 2 change detection.",
+      "depends_on": [
+        {"task_key": "bronze_ingestion"}
+      ],
+      "pipeline_task": {
+        "pipeline_id": "{{silver_dlt_pipeline_id}}",
+        "full_refresh": false
+      },
+      "timeout_seconds": 3600,
+      "retry_on_timeout": false,
+      "max_retries": 1,
+      "min_retry_interval_millis": 120000,
+      "email_notifications": {
+        "on_failure": ["debby.lingzl@gmail.com"]
+      }
+    },
+    {
+      "task_key": "gold_dlt_pipeline",
+      "description": "Run Gold DLT pipeline: aggregate hiring trends, skills demand, and agency profiles.",
+      "depends_on": [
+        {"task_key": "silver_dlt_pipeline"}
+      ],
+      "pipeline_task": {
+        "pipeline_id": "{{gold_dlt_pipeline_id}}",
+        "full_refresh": false
+      },
+      "timeout_seconds": 3600,
+      "retry_on_timeout": false,
+      "max_retries": 1,
+      "min_retry_interval_millis": 120000,
+      "email_notifications": {
+        "on_failure": ["debby.lingzl@gmail.com"]
+      }
+    },
+    {
+      "task_key": "monitoring_report",
+      "description": "Generate daily pipeline health report: change counts, DQ pass rates, row counts. Writes to monitoring.pipeline_runs.",
+      "depends_on": [
+        {"task_key": "gold_dlt_pipeline"}
+      ],
+      "notebook_task": {
+        "notebook_path": "/Workspace/govsg-jobs-data-platform/notebooks/04_monitoring_report",
+        "source": "WORKSPACE",
+        "base_parameters": {}
+      },
+      "job_cluster_key": "standard_cluster",
+      "timeout_seconds": 600,
+      "retry_on_timeout": false,
+      "max_retries": 0,
+      "email_notifications": {
+        "on_failure": ["debby.lingzl@gmail.com"]
+      }
+    }
+  ],
+  "job_clusters": [
+    {
+      "job_cluster_key": "standard_cluster",
+      "new_cluster": {
+        "spark_version": "15.4.x-scala2.12",
+        "spark_conf": {
+          "spark.databricks.delta.preview.enabled": "true",
+          "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
+          "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+        },
+        "node_type_id": "Standard_DS3_v2",
+        "num_workers": 2,
+        "enable_elastic_disk": true,
+        "spark_env_vars": {
+          "GOVSG_JOBS_ENV": "production",
+          "PYTHONPATH": "dbfs:/FileStore/govsg-jobs-data-platform/"
+        },
+        "init_scripts": [],
+        "custom_tags": {
+          "project": "govsg-jobs-data-platform",
+          "owner": "debby",
+          "layer": "mixed",
+          "cost_center": "data-platform"
+        }
+      }
+    }
+  ],
+  "run_as": {
+    "user_name": "debby.lingzl@gmail.com"
+  },
+  "tags": {
+    "project": "govsg-jobs-data-platform",
+    "env": "production",
+    "team": "data"
+  },
+  "format": "MULTI_TASK"
+}
