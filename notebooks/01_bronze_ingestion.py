@@ -50,10 +50,11 @@ SOURCE_URL = (
     "https://raw.githubusercontent.com/opengovsg/careersgovsg-jobs-data"
     "/main/data/job-listings.json"
 )
+CATALOG = "workspace"
 BRONZE_DATABASE = "bronze"
 BRONZE_TABLE = "job_listings"
-BRONZE_FULL_TABLE = f"{BRONZE_DATABASE}.{BRONZE_TABLE}"
-DELTA_PATH = "dbfs:/delta/govsg_jobs/bronze/job_listings"
+BRONZE_FULL_TABLE = f"{CATALOG}.{BRONZE_DATABASE}.{BRONZE_TABLE}"
+# No DELTA_PATH needed — Unity Catalog manages storage automatically
 
 # Today's snapshot date (Singapore time — UTC+8)
 SNAPSHOT_DATE = date.today().isoformat()
@@ -356,24 +357,20 @@ df_bronze = run_dq_checks(df_bronze, SNAPSHOT_DATE)
 
 # COMMAND ----------
 
-# Ensure the database exists
-spark.sql(f"CREATE DATABASE IF NOT EXISTS {BRONZE_DATABASE}")
+# Ensure the schema (database) exists under the workspace catalog
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOG}.{BRONZE_DATABASE}")
 
+# Write as a Unity Catalog managed table — no DBFS path needed.
+# Unity Catalog handles storage automatically.
+# First run: creates the table. Subsequent runs: appends new partition.
 (
     df_bronze.write
     .format("delta")
     .mode("append")
     .partitionBy("_snapshot_date")
     .option("mergeSchema", "true")   # allow additive schema evolution
-    .save(DELTA_PATH)
+    .saveAsTable(BRONZE_FULL_TABLE)
 )
-
-# Register as a metastore table (idempotent)
-spark.sql(f"""
-    CREATE TABLE IF NOT EXISTS {BRONZE_FULL_TABLE}
-    USING DELTA
-    LOCATION '{DELTA_PATH}'
-""")
 
 logger.info(
     f"Successfully wrote {df_bronze.count():,} rows to "

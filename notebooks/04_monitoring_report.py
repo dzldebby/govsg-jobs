@@ -38,14 +38,15 @@ logger = logging.getLogger("monitoring_report")
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
+CATALOG = "workspace"
 MONITORING_DATABASE = "monitoring"
 MONITORING_TABLE = "pipeline_runs"
-MONITORING_FULL_TABLE = f"{MONITORING_DATABASE}.{MONITORING_TABLE}"
-MONITORING_PATH = "dbfs:/delta/govsg_jobs/monitoring/pipeline_runs"
+MONITORING_FULL_TABLE = f"{CATALOG}.{MONITORING_DATABASE}.{MONITORING_TABLE}"
+# No DBFS path needed — Unity Catalog manages storage automatically
 
-# DLT event log paths — set these to match your DLT pipeline storage locations
-SILVER_EVENT_LOG_PATH = "dbfs:/delta/govsg_jobs/silver/_dlt_event_log"
-GOLD_EVENT_LOG_PATH = "dbfs:/delta/govsg_jobs/gold/_dlt_event_log"
+# DLT event log paths — find these in your DLT pipeline Settings → Storage location
+SILVER_EVENT_LOG_PATH = "dbfs:/pipelines/silver/_dlt_event_log"   # update after pipeline creation
+GOLD_EVENT_LOG_PATH   = "dbfs:/pipelines/gold/_dlt_event_log"     # update after pipeline creation
 
 TODAY = date.today().isoformat()
 RUN_TIMESTAMP = datetime.now(tz=timezone.utc)
@@ -315,21 +316,16 @@ run_record = [{
 
 df_run = spark.createDataFrame(run_record, schema=MONITORING_SCHEMA)
 
-# Ensure monitoring database exists
-spark.sql(f"CREATE DATABASE IF NOT EXISTS {MONITORING_DATABASE}")
+# Ensure monitoring schema exists under the workspace catalog
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOG}.{MONITORING_DATABASE}")
 
+# Write as Unity Catalog managed table — no DBFS path needed
 (
     df_run.write
     .format("delta")
     .mode("append")
-    .save(MONITORING_PATH)
+    .saveAsTable(MONITORING_FULL_TABLE)
 )
-
-spark.sql(f"""
-    CREATE TABLE IF NOT EXISTS {MONITORING_FULL_TABLE}
-    USING DELTA
-    LOCATION '{MONITORING_PATH}'
-""")
 
 logger.info(f"Monitoring record written to {MONITORING_FULL_TABLE}.")
 
