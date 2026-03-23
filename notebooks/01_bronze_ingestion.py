@@ -35,8 +35,8 @@ import requests
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
-    ArrayType,
     BooleanType,
+    IntegerType,
     LongType,
     StringType,
     StructField,
@@ -71,32 +71,39 @@ logger = logging.getLogger("bronze_ingestion")
 
 # COMMAND ----------
 
-# Raw job listing schema — mirrors the Careers@Gov JSON structure.
-# Fields that are known to be arrays or longs are typed explicitly;
+# Raw job listing schema — mirrors the actual Careers@Gov JSON field names.
+# Fields that are known to be integers or longs are typed explicitly;
 # everything else is kept as String to maximise ingestion resilience.
+# Note: experienceYearsMin/Max come pre-parsed as integers in the source data.
 RAW_JOB_SCHEMA = StructType([
-    StructField("uuid", StringType(), nullable=True),
-    StructField("title", StringType(), nullable=True),
-    StructField("description", StringType(), nullable=True),
-    StructField("responsibilities", StringType(), nullable=True),
-    StructField("requirements", StringType(), nullable=True),
+    StructField("postingNo", StringType(), nullable=True),       # UUID primary key
+    StructField("jobId", StringType(), nullable=True),           # numeric job ID
+    StructField("jobTitle", StringType(), nullable=True),
     StructField("agency", StringType(), nullable=True),
-    StructField("agencyLogoUrl", StringType(), nullable=True),
-    StructField("closingDate", LongType(), nullable=True),    # epoch ms
-    StructField("salary", StringType(), nullable=True),
+    StructField("agencyId", StringType(), nullable=True),
+    StructField("agencyDescription", StringType(), nullable=True),
+    StructField("startDate", LongType(), nullable=True),         # epoch ms
+    StructField("closingDate", LongType(), nullable=True),       # epoch ms
+    StructField("closingDateText", StringType(), nullable=True),
+    StructField("remainingDays", StringType(), nullable=True),
     StructField("employmentType", StringType(), nullable=True),
-    StructField("seniority", StringType(), nullable=True),
-    StructField("minExperience", StringType(), nullable=True),
-    StructField("maxExperience", StringType(), nullable=True),
-    StructField("skills", ArrayType(StringType()), nullable=True),
-    StructField("jobFamily", StringType(), nullable=True),
-    StructField("jobCategory", StringType(), nullable=True),
-    StructField("postedDate", LongType(), nullable=True),     # epoch ms
-    StructField("lastUpdated", LongType(), nullable=True),    # epoch ms
-    StructField("isPermanent", BooleanType(), nullable=True),
-    StructField("isOpenToFreshGrads", BooleanType(), nullable=True),
-    StructField("numberOfVacancies", StringType(), nullable=True),
-    StructField("metadata", StringType(), nullable=True),     # catch-all for extras
+    StructField("employmentTypeCode", StringType(), nullable=True),
+    StructField("experienceRequired", StringType(), nullable=True),  # e.g. "00-02 year(s)"
+    StructField("experienceYearsMin", IntegerType(), nullable=True), # already parsed
+    StructField("experienceYearsMax", IntegerType(), nullable=True), # already parsed
+    StructField("field", StringType(), nullable=True),
+    StructField("fieldCode", StringType(), nullable=True),
+    StructField("functionalArea", StringType(), nullable=True),
+    StructField("functionalAreaCode", StringType(), nullable=True),
+    StructField("industry", StringType(), nullable=True),
+    StructField("educationCode", StringType(), nullable=True),
+    StructField("isNew", BooleanType(), nullable=True),
+    StructField("location", StringType(), nullable=True),
+    StructField("jobDescription", StringType(), nullable=True),
+    StructField("jobResponsibilities", StringType(), nullable=True),
+    StructField("jobRequirements", StringType(), nullable=True),
+    StructField("category", StringType(), nullable=True),
+    StructField("workArrangement", StringType(), nullable=True),
 ])
 
 # COMMAND ----------
@@ -271,11 +278,11 @@ logger.info(
 # MAGIC These checks mirror the DLT Expectations defined in the Silver pipeline.
 # MAGIC Running them here gives us an early warning before data lands in the table.
 # MAGIC
-# MAGIC | Expectation         | Rule                                    | Severity |
-# MAGIC |---------------------|-----------------------------------------|----------|
-# MAGIC | `valid_job_id`      | `uuid IS NOT NULL`                      | FAIL     |
-# MAGIC | `valid_title`       | `title IS NOT NULL AND len(title) > 0`  | FAIL     |
-# MAGIC | `has_closing_date`  | `closingDate IS NOT NULL`               | WARN     |
+# MAGIC | Expectation         | Rule                                          | Severity |
+# MAGIC |---------------------|-----------------------------------------------|----------|
+# MAGIC | `valid_job_id`      | `postingNo IS NOT NULL`                       | FAIL     |
+# MAGIC | `valid_title`       | `jobTitle IS NOT NULL AND len(jobTitle) > 0`  | FAIL     |
+# MAGIC | `has_closing_date`  | `closingDate IS NOT NULL`                     | WARN     |
 
 # COMMAND ----------
 
@@ -296,22 +303,22 @@ def run_dq_checks(df: DataFrame, snapshot_date: str) -> DataFrame:
     total = df.count()
 
     # --- FAIL: valid_job_id ---
-    null_uuid_count = df.filter(F.col("uuid").isNull()).count()
-    if null_uuid_count > 0:
+    null_posting_no_count = df.filter(F.col("postingNo").isNull()).count()
+    if null_posting_no_count > 0:
         raise ValueError(
-            f"DQ FAIL [valid_job_id]: {null_uuid_count}/{total} rows have NULL uuid "
+            f"DQ FAIL [valid_job_id]: {null_posting_no_count}/{total} rows have NULL postingNo "
             f"in snapshot {snapshot_date}. Aborting ingestion."
         )
     logger.info(f"DQ PASS [valid_job_id]: 0/{total} violations.")
 
     # --- FAIL: valid_title ---
     invalid_title_count = df.filter(
-        F.col("title").isNull() | (F.length(F.col("title")) == 0)
+        F.col("jobTitle").isNull() | (F.length(F.col("jobTitle")) == 0)
     ).count()
     if invalid_title_count > 0:
         raise ValueError(
             f"DQ FAIL [valid_title]: {invalid_title_count}/{total} rows have "
-            f"NULL or empty title in snapshot {snapshot_date}. Aborting ingestion."
+            f"NULL or empty jobTitle in snapshot {snapshot_date}. Aborting ingestion."
         )
     logger.info(f"DQ PASS [valid_title]: 0/{total} violations.")
 

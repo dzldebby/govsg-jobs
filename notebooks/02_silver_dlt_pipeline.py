@@ -38,7 +38,7 @@ from pyspark.sql.types import DateType, IntegerType
 # Path bootstrap — allow importing from src/ and config/
 # Adjust this path to wherever you've stored the helper modules on DBFS.
 # ---------------------------------------------------------------------------
-sys.path.insert(0, "dbfs:/FileStore/govsg-jobs-data-platform/")
+sys.path.insert(0, "/dbfs/FileStore/govsg-jobs-data-platform/")
 
 from config.agency_mapping import AGENCY_MAPPING
 from src.html_utils import strip_html
@@ -155,32 +155,35 @@ def job_listings_cleaned() -> DataFrame:
     Returns:
         Cleaned Silver DataFrame.
     """
-    # Get the most recent snapshot date from Bronze
+    # Read Bronze as an external table (not managed by this pipeline)
+    # Use spark.read.table() instead of dlt.read() for external tables
+    bronze = spark.read.table("workspace.bronze.job_listings")
+
+    # Get the most recent snapshot date
     latest_snapshot = (
-        dlt.read("bronze.job_listings")
+        bronze
         .select(F.max("_snapshot_date").alias("latest"))
         .collect()[0]["latest"]
     )
 
-    df = (
-        dlt.read("bronze.job_listings")
-        .filter(F.col("_snapshot_date") == latest_snapshot)
-    )
+    df = bronze.filter(F.col("_snapshot_date") == latest_snapshot)
 
     # --- Strip HTML from free-text fields ---
+    # Actual field names in the source: jobDescription, jobResponsibilities, jobRequirements
     strip_html_udf = F.udf(strip_html, "string")
     df = (
         df
-        .withColumn("description_clean", strip_html_udf(F.col("description")))
-        .withColumn("responsibilities_clean", strip_html_udf(F.col("responsibilities")))
-        .withColumn("requirements_clean", strip_html_udf(F.col("requirements")))
+        .withColumn("description_clean", strip_html_udf(F.col("jobDescription")))
+        .withColumn("responsibilities_clean", strip_html_udf(F.col("jobResponsibilities")))
+        .withColumn("requirements_clean", strip_html_udf(F.col("jobRequirements")))
     )
 
     # --- Standardize agency names ---
     df = df.withColumn("agency_standardized", standardize_agency(F.col("agency")))
 
     # --- Parse epoch-ms dates to DATE ---
-    # closingDate and postedDate are stored as epoch milliseconds (Long)
+    # closingDate and startDate are stored as epoch milliseconds (Long)
+    # experienceYearsMin/Max are already integers — no parsing needed
     df = (
         df
         .withColumn(
@@ -192,28 +195,17 @@ def job_listings_cleaned() -> DataFrame:
         .withColumn(
             "posted_date",
             F.to_date(
-                (F.col("postedDate") / 1000).cast("timestamp")
+                (F.col("startDate") / 1000).cast("timestamp")
             ).cast(DateType())
         )
-        .withColumn(
-            "last_updated_date",
-            F.to_date(
-                (F.col("lastUpdated") / 1000).cast("timestamp")
-            ).cast(DateType())
-        )
-    )
-
-    # --- Parse experience range ---
-    df = (
-        df
-        .withColumn("experience_years_min", parse_experience_int(F.col("minExperience")))
-        .withColumn("experience_years_max", parse_experience_int(F.col("maxExperience")))
     )
 
     # --- Select and rename final columns ---
+    # experienceYearsMin/Max are already integers in the source — no parsing needed
     df = df.select(
-        F.col("uuid").alias("job_id"),
-        F.col("title"),
+        F.col("postingNo").alias("job_id"),
+        F.col("jobId").alias("job_id_numeric"),
+        F.col("jobTitle").alias("title"),
         F.col("description_clean"),
         F.col("responsibilities_clean"),
         F.col("requirements_clean"),
@@ -221,18 +213,17 @@ def job_listings_cleaned() -> DataFrame:
         F.col("agency_standardized"),
         F.col("closing_date"),
         F.col("posted_date"),
-        F.col("last_updated_date"),
-        F.col("salary"),
         F.col("employmentType").alias("employment_type"),
-        F.col("seniority"),
-        F.col("experience_years_min"),
-        F.col("experience_years_max"),
-        F.col("skills"),
-        F.col("jobFamily").alias("job_family"),
-        F.col("jobCategory").alias("job_category"),
-        F.col("isPermanent").alias("is_permanent"),
-        F.col("isOpenToFreshGrads").alias("is_open_to_fresh_grads"),
-        F.col("numberOfVacancies").alias("number_of_vacancies"),
+        F.col("workArrangement").alias("work_arrangement"),
+        F.col("experienceRequired").alias("experience_required"),
+        F.col("experienceYearsMin").alias("experience_years_min"),
+        F.col("experienceYearsMax").alias("experience_years_max"),
+        F.col("functionalArea").alias("job_family"),
+        F.col("field").alias("job_field"),
+        F.col("category"),
+        F.col("industry"),
+        F.col("location"),
+        F.col("isNew").alias("is_new"),
         F.col("_snapshot_date"),
         F.col("_ingestion_timestamp"),
         F.col("_source_url"),
@@ -285,7 +276,8 @@ def job_listings_changes() -> DataFrame:
     """
     from pyspark.sql.functions import max as spark_max
 
-    cleaned = dlt.read("silver.job_listings_cleaned")
+    # job_listings_cleaned is in the SAME pipeline — reference by name only, no schema prefix
+    cleaned = dlt.read("job_listings_cleaned")
 
     # Identify the two most recent distinct snapshot dates
     dates = (
